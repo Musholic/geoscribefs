@@ -1,15 +1,13 @@
 {
-    "name": "Rust Dev",
+    "name": "Geoscribefs Devcontainer",
     "build": {
         "dockerfile": "Dockerfile"
     },
     "privileged": true,
-    "runArgs": ["--device=/dev/zfs", "--network=host"],
-    "initializeCommand": "mkdir -p \"${localEnv:HOME}/.agents/skills\"",
-    // Share the agent's global skills from the host home into root's home so the
-    // dev server and terminal see the same ~/.agents/skills Zed reads on the host
-    "mounts": [
-        "source=${localEnv:HOME}/.agents/skills,target=/root/.agents/skills,type=bind,consistency=cached"
+    "runArgs": [
+        "--device=/dev/zfs",
+        "--network=host",
+        "--name=geoscribefs-devcontainer"
     ],
     // Run as root inside the container so tests can run privileged tools like btrfs send/receive
     "remoteUser": "root",

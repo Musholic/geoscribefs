@@ -10,3 +10,11 @@ devenv.local.yaml
 
 # pre-commit
 .pre-commit-config.yaml
+
+# For local dev (including AI usage)
+.local/
+.pi/
+AGENTS.md
+GLOSSARY.md
+docs/
+.scratch/
