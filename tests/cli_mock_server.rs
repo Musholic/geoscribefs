@@ -105,15 +105,13 @@ async fn test_cli_snapshot() -> TestResult {
         "geoscribefs",
         "--addr",
         &addr,
-        "--token",
-        "dummy",
         "snapshot",
         "-v",
         "vol_a",
     ])
     .map_err(|e| e.to_string())?;
 
-    let result = run_cli(cli).await?;
+    let result = run_cli(cli, Some("dummy".to_string())).await?;
     assert_eq!(
         result,
         "Snapshot created with success for vol_a with date: 2026-10-10_14-53-11.580"
@@ -125,16 +123,9 @@ async fn test_cli_snapshot() -> TestResult {
 async fn test_cli_status() -> TestResult {
     let addr = start_mock_server();
 
-    let cli = Cli::try_parse_from(vec![
-        "geoscribefs",
-        "--addr",
-        &addr,
-        "--token",
-        "dummy",
-        "status",
-    ])?;
+    let cli = Cli::try_parse_from(vec!["geoscribefs", "--addr", &addr, "status"])?;
 
-    let result = run_cli(cli).await?;
+    let result = run_cli(cli, Some("dummy".to_string())).await?;
     assert_eq!(result, "status");
     Ok(())
 }
@@ -146,8 +137,6 @@ async fn test_cli_restore() -> TestResult {
         "geoscribefs",
         "--addr",
         &addr,
-        "--token",
-        "dummy",
         "restore",
         "-v",
         "vol_a",
@@ -156,7 +145,7 @@ async fn test_cli_restore() -> TestResult {
     ])
     .map_err(|e| e.to_string())?;
 
-    let result = run_cli(cli).await?;
+    let result = run_cli(cli, Some("dummy".to_string())).await?;
     assert_eq!(
         result,
         "Restored vol_a to snapshot 2026-10-10_14-53-11.580 with success"
@@ -171,15 +160,13 @@ async fn test_cli_list_snapshots() -> TestResult {
         "geoscribefs",
         "--addr",
         &addr,
-        "--token",
-        "dummy",
         "list-snapshots",
         "-v",
         "vol_a",
     ])
     .map_err(|e| e.to_string())?;
 
-    let result = run_cli(cli).await?;
+    let result = run_cli(cli, Some("dummy".to_string())).await?;
     assert_eq!(
         result,
         "List of snapshots for vol_a:\n\
