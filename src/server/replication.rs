@@ -5,7 +5,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     client::GeoScribeClient,
-    server::{GeoScribeFsManager, ReplicaConfig, error::FsError, snapshot::SnapshotHandler},
+    server::{GeoScribeFsManager, ReplicaConfig, error::FsError},
 };
 
 /// Pushes an incremental snapshot of each replicated volume to its configured

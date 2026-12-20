@@ -1,26 +1,12 @@
 use tonic::{Request, Status};
 
 use crate::{
-    proto::{
-        AskWriteRequest, AskWriteResponse, WriteResponse,
-        geo_scribe_fs_service_client::GeoScribeFsServiceClient,
-    },
+    proto::{AskWriteRequest, geo_scribe_fs_service_client::GeoScribeFsServiceClient},
     server::{GeoScribeFsManager, Volume, error::FsError},
 };
 
-#[tonic::async_trait]
-pub trait WriteHandler {
-    async fn handle_write(&self, volume_name: &str) -> Result<WriteResponse, FsError>;
-    async fn handle_ask_write(
-        &self,
-        volume_name: &str,
-        remote_addr: &str,
-    ) -> Result<AskWriteResponse, FsError>;
-}
-
-#[tonic::async_trait]
-impl WriteHandler for GeoScribeFsManager {
-    async fn handle_write(&self, volume_name: &str) -> Result<WriteResponse, FsError> {
+impl GeoScribeFsManager {
+    pub async fn handle_write(&self, volume_name: &str) -> Result<bool, FsError> {
         tracing::debug!("Writing to volume {}", volume_name);
 
         for peer in &self.peers {
@@ -69,14 +55,14 @@ impl WriteHandler for GeoScribeFsManager {
 
         volume.owner = self.self_addr.clone();
 
-        Ok(WriteResponse { success: true })
+        Ok(true)
     }
 
-    async fn handle_ask_write(
+    pub async fn handle_ask_write(
         &self,
         volume_name: &str,
         remote_addr: &str,
-    ) -> Result<AskWriteResponse, FsError> {
+    ) -> Result<bool, FsError> {
         let new_owner = remote_addr.to_string();
 
         self.volumes
@@ -93,6 +79,46 @@ impl WriteHandler for GeoScribeFsManager {
             m.mount().await?;
         }
 
-        Ok(AskWriteResponse { can_write: true })
+        Ok(true)
+    }
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::{server::GeoScribeFsManager, volume_manager::MockVolumeManager};
+
+    #[tokio::test]
+    async fn ask_write_grants_permission_and_mutates_ownership() {
+        let mut mock = MockVolumeManager::new();
+        mock.expect_volume_name()
+            .times(1)
+            .returning(|| "vol-a".to_string());
+        mock.expect_mount().times(1).returning(|| Ok(()));
+
+        let manager =
+            GeoScribeFsManager::new("127.0.0.1:50051".to_string(), vec![], "token".to_string());
+        manager
+            .register_volume(Arc::new(mock))
+            .expect("registration should succeed");
+
+        let can_write = manager
+            .handle_ask_write("vol-a", "10.0.0.2:9000")
+            .await
+            .expect("ask-write should succeed");
+        assert!(can_write, "ask-write should grant write permission");
+
+        let status = manager
+            .handle_status()
+            .await
+            .expect("status should succeed");
+        let owner = &status
+            .volumes
+            .iter()
+            .find(|volume| volume.name == "vol-a")
+            .expect("vol-a should be listed in status")
+            .owner;
+        assert_eq!(owner, "10.0.0.2:9000");
     }
 }

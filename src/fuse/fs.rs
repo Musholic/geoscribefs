@@ -1,6 +1,6 @@
 use crate::{
     fuse::{Config, GeoScribeFs, MountHandle},
-    server::{error::FsError, sync::SyncHandler, write::WriteHandler},
+    server::error::FsError,
 };
 use arc_swap::ArcSwap;
 use fuse_backend_rs::{
