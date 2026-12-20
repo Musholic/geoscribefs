@@ -3,40 +3,80 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
+use std::io::Write;
+use tempfile::NamedTempFile;
 use tokio::process::{Child, Command};
 
 use crate::common::wait_for_server;
 
+/// Renders a `ServerConfig` as the server config file format documented in
+/// `geoscribefs::config`.
+fn render_config_toml(config: &ServerConfig) -> String {
+    let mut toml = format!(
+        "addr = \"{}\"\n\
+         peers = [{}]\n\
+         volume_paths = [{}]\n\
+         replication_interval = {}\n",
+        config.addr,
+        join_quoted(&config.peers),
+        join_quoted(&config.volume_paths),
+        config.replication_interval.as_secs(),
+    );
+    for replica in &config.replicas {
+        toml.push_str(&format!(
+            "\n[[replicas]]\n\
+             volume = \"{}\"\n\
+             addr = \"{}\"\n",
+            replica.volume_name, replica.addr
+        ));
+    }
+    toml
+}
+
+fn join_quoted(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| format!("\"{item}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub async fn start_server_process(config: ServerConfig) -> ServerHandle {
+    let mut config_file = NamedTempFile::new().expect("Failed to create temp config file");
+    config_file
+        .write_all(render_config_toml(&config).as_bytes())
+        .expect("Failed to write temp config file");
+
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_geoscribefs"));
-    cmd.arg("--addr")
-        .arg(&config.addr)
-        .arg("--token")
-        .arg(&config.token)
-        .arg("start");
-
-    for peer in &config.peers {
-        cmd.arg("--peers").arg(peer);
-    }
-
-    for path in &config.volume_paths {
-        cmd.arg("--volume-paths").arg(path);
-    }
+    cmd.env(geoscribefs::cli::TOKEN_ENV_VAR, &config.token)
+        .arg("start")
+        .arg("--config")
+        .arg(config_file.path());
 
     let child = cmd
         .spawn()
         .expect("Failed to spawn geoscribefs server process");
     wait_for_server(&config.addr).await;
 
-    ServerHandle { child: Some(child) }
+    ServerHandle::new(child, Some(config_file))
 }
 
 /// Gracefully exit the server process (with SIGTERM) on drop
 pub struct ServerHandle {
     child: Option<Child>,
+    _config_file: Option<NamedTempFile>,
 }
 
 impl ServerHandle {
+    /// Wraps a spawned server process. The config file is kept alive until
+    /// the handle is dropped, so the server can always read it.
+    pub fn new(child: Child, config_file: Option<NamedTempFile>) -> Self {
+        Self {
+            child: Some(child),
+            _config_file: config_file,
+        }
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(Child::id)
     }

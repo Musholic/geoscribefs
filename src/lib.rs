@@ -5,6 +5,7 @@ pub mod proto {
 
 pub mod cli;
 pub mod client;
+pub mod config;
 pub mod fuse;
 pub mod server;
 pub mod volume_manager;
