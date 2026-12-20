@@ -1,16 +1,11 @@
 use crate::{
     client::GeoScribeClient,
     fuse::GeoScribeFs,
-    server::{GeoScribeFsManager, error::FsError, snapshot::SnapshotHandler},
+    server::{GeoScribeFsManager, error::FsError},
 };
 use bytes::Bytes;
 use std::io;
 use tokio_stream::StreamExt;
-
-#[tonic::async_trait]
-pub trait SyncHandler {
-    async fn sync(&self, fs: &GeoScribeFs) -> Result<(), FsError>;
-}
 
 /// Pulls the latest snapshot from the volume's owner and save it in the snapshots directory of this volume
 async fn download_latest_remote_snapshot(
@@ -31,9 +26,8 @@ async fn download_latest_remote_snapshot(
     manager.handle_receive_snapshot(volume_name, chunks).await
 }
 
-#[tonic::async_trait]
-impl SyncHandler for GeoScribeFsManager {
-    async fn sync(&self, fs: &GeoScribeFs) -> Result<(), FsError> {
+impl GeoScribeFsManager {
+    pub async fn sync(&self, fs: &GeoScribeFs) -> Result<(), FsError> {
         let volume = self.get_volume(&fs.volume_name)?;
         let owner = volume.owner;
         if owner == self.self_addr {

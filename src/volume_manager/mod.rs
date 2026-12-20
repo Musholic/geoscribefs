@@ -10,6 +10,7 @@ use std::{
 use nix::sys::statfs::{FsType, statfs};
 use thiserror::Error;
 use tokio::{process::Child, time::error::Elapsed};
+use tonic::async_trait;
 
 use crate::{
     fuse::{self, GeoScribeFs},
@@ -39,7 +40,8 @@ impl From<FsError> for StorageError {
     }
 }
 
-#[tonic::async_trait]
+#[cfg_attr(feature = "mock", mockall::automock)]
+#[async_trait]
 pub trait VolumeManager: Send + Sync {
     /// Creates a read-only snapshot.
     async fn create_snapshot(&self, date: &str) -> Result<(), StorageError>;
@@ -52,10 +54,10 @@ pub trait VolumeManager: Send + Sync {
 
     fn receive_snapshot_process(&self) -> io::Result<Child>;
 
-    fn send_snapshot_process(
+    fn send_snapshot_process<'a>(
         &self,
-        snapshot_date: &str,
-        base_snapshot_date: Option<&str>,
+        snapshot_date: &'a str,
+        base_snapshot_date: Option<&'a str>,
     ) -> io::Result<Child>;
 
     fn volume_path(&self) -> PathBuf;

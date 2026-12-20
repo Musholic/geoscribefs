@@ -1,43 +1,27 @@
 use crate::{
     fuse::{self},
-    proto::{
-        AskWriteRequest, AskWriteResponse, ListSnapshotsRequest, ListSnapshotsResponse,
-        ReceiveSnapshotRequest, ReceiveSnapshotResponse, RestoreRequest, RestoreResponse,
-        SendSnapshotRequest, SendSnapshotResponse, SnapshotRequest, SnapshotResponse,
-        StatusRequest, StatusResponse, WriteRequest, WriteResponse,
-        geo_scribe_fs_service_server::{GeoScribeFsService, GeoScribeFsServiceServer},
-    },
-    server::{
-        error::FsError, snapshot::SnapshotHandler, status::StatusHandler, write::WriteHandler,
-    },
+    proto::geo_scribe_fs_service_server::GeoScribeFsServiceServer,
+    server::error::FsError,
     volume_manager::{self, VolumeManager},
 };
-use bytes::Bytes;
 use std::time::Duration;
 use std::{
     collections::BTreeMap,
-    io,
     net::SocketAddr,
     path::PathBuf,
-    pin::Pin,
     sync::{Arc, RwLock},
 };
 use tokio::sync::oneshot::Receiver;
-use tokio_stream::{Stream, StreamExt};
-use tokio_util::io::ReaderStream;
-use tonic::{Request, Response, Status, Streaming, service::Interceptor, transport::Server};
+use tonic::{Request, Status, service::Interceptor, transport::Server};
 use tracing::debug;
 
 pub mod error;
+mod grpc;
 pub mod replication;
 mod snapshot;
 mod status;
 pub mod sync;
 pub mod write;
-
-struct MyGeoScribeFsService {
-    manager: Arc<GeoScribeFsManager>,
-}
 
 #[derive(Clone)]
 struct Volume {
@@ -88,124 +72,6 @@ impl GeoScribeFsManager {
             .manager
             .ok_or_else(|| FsError::NotMounted(volume_name.to_string()))?;
         Ok(manager)
-    }
-}
-
-// Tonic Status error are large, so we allow clippy to ignore them
-#[allow(clippy::result_large_err)]
-#[tonic::async_trait]
-impl GeoScribeFsService for MyGeoScribeFsService {
-    type SendSnapshotStream =
-        Pin<Box<dyn Stream<Item = Result<SendSnapshotResponse, Status>> + Send + 'static>>;
-
-    async fn status(&self, _: Request<StatusRequest>) -> Result<Response<StatusResponse>, Status> {
-        Ok(Response::new(self.manager.handle_status().await?))
-    }
-
-    async fn write(
-        &self,
-        request: Request<WriteRequest>,
-    ) -> Result<Response<WriteResponse>, Status> {
-        let volume_name = request.into_inner().volume_name;
-        Ok(Response::new(
-            self.manager.handle_write(&volume_name).await?,
-        ))
-    }
-
-    async fn ask_write(
-        &self,
-        request: Request<AskWriteRequest>,
-    ) -> Result<Response<AskWriteResponse>, Status> {
-        let remote_addr = request
-            .metadata()
-            .get("address")
-            .ok_or_else(|| Status::internal("No remote address"))?
-            .to_str()
-            .map_err(|_| Status::internal("Invalid remote address"))?
-            .to_string();
-
-        let volume_name = request.into_inner().volume_name;
-
-        Ok(Response::new(
-            self.manager
-                .handle_ask_write(&volume_name, &remote_addr)
-                .await?,
-        ))
-    }
-
-    async fn snapshot(
-        &self,
-        request: Request<SnapshotRequest>,
-    ) -> Result<Response<SnapshotResponse>, Status> {
-        let volume_name = request.into_inner().volume_name;
-        Ok(Response::new(
-            self.manager.handle_snapshot(&volume_name).await?,
-        ))
-    }
-
-    async fn restore(
-        &self,
-        request: Request<RestoreRequest>,
-    ) -> Result<Response<RestoreResponse>, Status> {
-        let request = request.into_inner();
-        let volume_name = request.volume_name;
-        let date = request.date;
-        Ok(Response::new(
-            self.manager.handle_restore(&volume_name, &date).await?,
-        ))
-    }
-
-    async fn list_snapshots(
-        &self,
-        request: Request<ListSnapshotsRequest>,
-    ) -> Result<Response<ListSnapshotsResponse>, Status> {
-        let request = request.into_inner();
-        let volume_name = request.volume_name;
-        Ok(Response::new(
-            self.manager.handle_list_snapshots(&volume_name).await?,
-        ))
-    }
-
-    async fn send_snapshot(
-        &self,
-        request: Request<SendSnapshotRequest>,
-    ) -> Result<Response<Self::SendSnapshotStream>, Status> {
-        let request = request.into_inner();
-        let volume_name = request.volume_name;
-        let stdout = self.manager.handle_send_snapshot(&volume_name).await?;
-
-        let stream = ReaderStream::new(stdout).map(|chunk| {
-            chunk
-                .map(|c| SendSnapshotResponse { data: c.to_vec() })
-                .map_err(|e| tonic::Status::internal(e.to_string()))
-        });
-
-        Ok(Response::new(Box::pin(stream)))
-    }
-
-    async fn receive_snapshot(
-        &self,
-        request: Request<Streaming<ReceiveSnapshotRequest>>,
-    ) -> Result<Response<ReceiveSnapshotResponse>, Status> {
-        let volume_name = request
-            .metadata()
-            .get("volume_name")
-            .ok_or_else(|| Status::internal("No volume name in metadata"))?
-            .to_str()
-            .map_err(|_| Status::internal("Invalid volume name in metadata"))?
-            .to_string();
-
-        let chunks = request.into_inner().map(|chunk| {
-            chunk
-                .map(|msg| Bytes::from(msg.data))
-                .map_err(io::Error::other)
-        });
-
-        self.manager
-            .handle_receive_snapshot(&volume_name, chunks)
-            .await?;
-
-        Ok(Response::new(ReceiveSnapshotResponse { success: true }))
     }
 }
 
@@ -297,7 +163,7 @@ pub async fn run_server(
     let socket_addr: SocketAddr = config.addr.parse()?;
     debug!("Starting gRPC daemon on {}", socket_addr);
 
-    let service = MyGeoScribeFsService {
+    let service = grpc::MyGeoScribeFsService {
         manager: manager.clone(),
     };
 

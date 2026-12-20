@@ -1,30 +1,37 @@
-use crate::{
-    proto::StatusResponse,
-    server::{GeoScribeFsManager, error::FsError},
-};
+use crate::server::{GeoScribeFsManager, error::FsError};
 
-#[tonic::async_trait]
-pub trait StatusHandler {
-    async fn handle_status(&self) -> Result<StatusResponse, FsError>;
+/// Domain view of the server: its address, its peers, and each volume's owner.
+pub struct ServerStatus {
+    pub self_addr: String,
+    pub peers: Vec<String>,
+    pub volumes: Vec<VolumeStatus>,
 }
 
-#[tonic::async_trait]
-impl StatusHandler for GeoScribeFsManager {
-    async fn handle_status(&self) -> Result<StatusResponse, FsError> {
-        let mut status = format!("Addr: {}\n", self.self_addr);
-        status.push_str("Connected to:\n");
-        for peer in &self.peers {
-            status.push_str(&format!("- {}\n", peer));
-        }
-        status.push_str("Volumes:\n");
+/// Owner of a single volume, as seen by this server.
+pub struct VolumeStatus {
+    pub name: String,
+    pub owner: String,
+}
+
+impl GeoScribeFsManager {
+    pub async fn handle_status(&self) -> Result<ServerStatus, FsError> {
         let volumes = self
             .volumes
             .read()
             .map_err(|e| FsError::LockPoisoned(e.to_string()))?;
 
-        for (k, v) in volumes.iter() {
-            status.push_str(&format!("- {}: {}\n", k, v.owner));
-        }
-        Ok(StatusResponse { status })
+        let volumes = volumes
+            .iter()
+            .map(|(name, volume)| VolumeStatus {
+                name: name.clone(),
+                owner: volume.owner.clone(),
+            })
+            .collect();
+
+        Ok(ServerStatus {
+            self_addr: self.self_addr.clone(),
+            peers: self.peers.clone(),
+            volumes,
+        })
     }
 }
