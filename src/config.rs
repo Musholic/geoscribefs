@@ -6,13 +6,12 @@
 //! ```toml
 //! addr = "127.0.0.1:50051"
 //! peers = ["10.0.0.2:50051"]
-//! volume_paths = ["/var/lib/geoscribefs/btrfs/vol_a"]
 //! replication_interval = 300
 //! token = "secret"   # the GEOSCRIBE_TOKEN environment variable takes precedence
 //!
-//! [[replicas]]
-//! volume = "vol_a"
-//! addr = "10.0.0.3:50051"
+//! [[volumes]]
+//! path = "/var/lib/geoscribefs/btrfs/vol_a"
+//! replicas = ["10.0.0.3:50051"]
 //! ```
 
 use std::os::unix::fs::PermissionsExt;
@@ -33,20 +32,32 @@ fn default_replication_interval() -> u64 {
     300
 }
 
+/// A volume's name is the last component of its data path; `None` for a
+/// pathological path such as `/` or `..` that names no volume.
+pub fn volume_name_from_path(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
 /// True when the file's mode grants no permissions to group or others.
 fn is_owner_only(path: &Path) -> Result<bool, std::io::Error> {
     let metadata = std::fs::metadata(path)?;
     Ok(metadata.permissions().mode() & 0o077 == 0)
 }
 
-/// A warm replica push target: which volume is pushed where.
+/// One `[[volumes]]` entry: a volume's data path and the warm replica
+/// addresses it replicates to.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReplicaTarget {
-    /// Name of the volume to replicate.
-    pub volume: String,
-    /// Address of the replica geoscribefs server.
-    pub addr: String,
+pub struct VolumeEntry {
+    /// Data location of the volume; the volume's name is the last component
+    /// of its path.
+    pub path: String,
+    /// Addresses of the warm replicas this volume replicates to.
+    /// Default: none, i.e. the volume is served without replication.
+    #[serde(default)]
+    pub replicas: Vec<String>,
 }
 
 /// The whole server configuration, as read from the config file.
@@ -59,14 +70,10 @@ pub struct ConfigFile {
     /// Addresses of peer geoscribefs servers. Default: none.
     #[serde(default)]
     pub peers: Vec<String>,
-    /// Data locations of the volumes to serve; a volume's name is the last
-    /// component of its path. Default: none.
-    #[serde(default)]
-    pub volume_paths: Vec<String>,
-    /// Warm replica push targets, pairing a volume with a replica address.
+    /// Volumes to serve, each with its own warm replica push targets.
     /// Default: none.
     #[serde(default)]
-    pub replicas: Vec<ReplicaTarget>,
+    pub volumes: Vec<VolumeEntry>,
     /// Interval in seconds between snapshot pushes to replicas.
     /// Default: 300.
     #[serde(default = "default_replication_interval")]
@@ -93,6 +100,8 @@ pub enum ConfigError {
         #[source]
         source: toml::de::Error,
     },
+    #[error("invalid volume path {path}: a volume path must end in the volume's name")]
+    InvalidVolumePath { path: PathBuf },
     #[error(
         "no auth token: set the {} environment variable or add `token = \"...\"` to the config file at {}",
         crate::cli::TOKEN_ENV_VAR,
@@ -158,27 +167,87 @@ impl ConfigFile {
         let token = token.ok_or(ConfigError::MissingToken {
             path: path.to_path_buf(),
         })?;
-        Ok(config.into_server_config(token))
+        config.into_server_config(token)
     }
 
     /// Builds the runtime server config, supplying the auth token resolved by
     /// `resolve_server_config`.
-    fn into_server_config(self, token: String) -> ServerConfig {
-        let replicas = self
-            .replicas
-            .into_iter()
-            .map(|replica| ReplicaConfig {
-                volume_name: replica.volume,
-                addr: replica.addr,
-            })
-            .collect();
-        ServerConfig {
+    fn into_server_config(self, token: String) -> Result<ServerConfig, ConfigError> {
+        let mut replicas = Vec::new();
+        for entry in &self.volumes {
+            let volume_name =
+                volume_name_from_path(&entry.path).ok_or(ConfigError::InvalidVolumePath {
+                    path: PathBuf::from(&entry.path),
+                })?;
+            replicas.extend(entry.replicas.iter().map(|addr| ReplicaConfig {
+                volume_name: volume_name.clone(),
+                addr: addr.clone(),
+            }));
+        }
+        Ok(ServerConfig {
             addr: self.addr,
             token,
             peers: self.peers,
-            volume_paths: self.volume_paths,
+            volume_paths: self
+                .volumes
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect(),
             replicas,
             replication_interval: std::time::Duration::from_secs(self.replication_interval),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn into_server_config_expands_each_replica_into_a_push_target() {
+        let config: ConfigFile = toml::from_str(
+            r#"
+            [[volumes]]
+            path = "/var/lib/geoscribefs/btrfs/vol_a"
+            replicas = ["10.0.0.3:50051", "10.0.0.4:50051"]
+            "#,
+        )
+        .unwrap();
+        let server = config.into_server_config("token".to_string()).unwrap();
+        assert_eq!(server.replicas.len(), 2);
+        assert_eq!(server.replicas[0].volume_name, "vol_a");
+        assert_eq!(server.replicas[0].addr, "10.0.0.3:50051");
+        assert_eq!(server.replicas[1].volume_name, "vol_a");
+        assert_eq!(server.replicas[1].addr, "10.0.0.4:50051");
+    }
+
+    #[test]
+    fn into_server_config_yields_no_push_target_without_replicas() {
+        let config: ConfigFile = toml::from_str(
+            r#"
+            [[volumes]]
+            path = "/var/lib/geoscribefs/btrfs/vol_a"
+            "#,
+        )
+        .unwrap();
+        let server = config.into_server_config("token".to_string()).unwrap();
+        assert!(server.replicas.is_empty());
+    }
+
+    #[test]
+    fn into_server_config_rejects_a_pathological_volume_path() {
+        let config: ConfigFile = toml::from_str(
+            r#"
+            [[volumes]]
+            path = "/"
+            "#,
+        )
+        .unwrap();
+        // The error names the offending path; it does not say which rule the
+        // path broke beyond "must end in the volume's name".
+        match config.into_server_config("token".to_string()) {
+            Err(ConfigError::InvalidVolumePath { path }) => assert_eq!(path, Path::new("/")),
+            other => panic!("expected InvalidVolumePath, got {other:?}"),
         }
     }
 }

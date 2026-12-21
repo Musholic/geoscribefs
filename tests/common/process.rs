@@ -15,27 +15,32 @@ fn render_config_toml(config: &ServerConfig) -> String {
     let mut toml = format!(
         "addr = \"{}\"\n\
          peers = [{}]\n\
-         volume_paths = [{}]\n\
          replication_interval = {}\n",
         config.addr,
-        join_quoted(&config.peers),
-        join_quoted(&config.volume_paths),
+        join_quoted(config.peers.iter().map(|peer| peer.as_str())),
         config.replication_interval.as_secs(),
     );
-    for replica in &config.replicas {
+    for volume_path in &config.volume_paths {
+        let volume_name = geoscribefs::config::volume_name_from_path(volume_path)
+            .expect("volume path should name a volume");
+        let replica_addrs: Vec<&str> = config
+            .replicas
+            .iter()
+            .filter(|replica| replica.volume_name == volume_name)
+            .map(|replica| replica.addr.as_str())
+            .collect();
         toml.push_str(&format!(
-            "\n[[replicas]]\n\
-             volume = \"{}\"\n\
-             addr = \"{}\"\n",
-            replica.volume_name, replica.addr
+            "\n[[volumes]]\n\
+             path = \"{volume_path}\"\n\
+             replicas = [{}]\n",
+            join_quoted(replica_addrs.into_iter())
         ));
     }
     toml
 }
 
-fn join_quoted(items: &[String]) -> String {
+fn join_quoted<'a>(items: impl Iterator<Item = &'a str>) -> String {
     items
-        .iter()
         .map(|item| format!("\"{item}\""))
         .collect::<Vec<_>>()
         .join(", ")

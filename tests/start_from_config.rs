@@ -55,7 +55,9 @@ async fn test_server_starts_from_default_config_path() -> TestResult {
         DEFAULT_CONFIG_PATH,
         format!(
             "addr = \"{addr}\"\n\
-             volume_paths = [\"{}\"]\n",
+             \n\
+             [[volumes]]\n\
+             path = \"{}\"\n",
             temp_vol.volume.path().display()
         ),
     )?;
@@ -75,8 +77,9 @@ async fn test_server_starts_from_default_config_path() -> TestResult {
     Ok(())
 }
 
-/// Writes a config file for `addr` serving `volume_path`, optionally carrying
-/// a token, and restricts its permissions to the given mode.
+/// Writes a config file for `addr` serving `volume_path` as a `[[volumes]]`
+/// entry, optionally carrying a token, and restricts its permissions to the
+/// given mode.
 fn write_config(
     addr: &str,
     volume_path: &std::path::Path,
@@ -84,13 +87,14 @@ fn write_config(
     mode: u32,
 ) -> Result<NamedTempFile, Box<dyn std::error::Error + Send + Sync>> {
     let mut config_file = NamedTempFile::new()?;
-    let mut config = format!(
-        "addr = \"{addr}\"\nvolume_paths = [\"{}\"]\n",
-        volume_path.display()
-    );
+    let mut config = format!("addr = \"{addr}\"\n");
     if let Some(token) = token {
         config.push_str(&format!("token = \"{token}\"\n"));
     }
+    config.push_str(&format!(
+        "\n[[volumes]]\npath = \"{}\"\n",
+        volume_path.display()
+    ));
     config_file.write_all(config.as_bytes())?;
     std::fs::set_permissions(config_file.path(), std::fs::Permissions::from_mode(mode))?;
     Ok(config_file)
