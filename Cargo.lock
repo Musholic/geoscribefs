@@ -568,6 +568,7 @@ dependencies = [
  "chrono",
  "clap",
  "fuse-backend-rs",
+ "glob",
  "libc",
  "mockall",
  "nix 0.31.3",

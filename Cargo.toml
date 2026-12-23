@@ -25,6 +25,7 @@ tokio-stream = "0.1.19"
 tokio-util = { version = "0.7.20", features = ["io"] }
 arc-swap = "1.9.2"
 mockall = { version = "0.15", optional = true }
+glob = "0.3.4"
 
 [features]
 mock = ["dep:mockall"]

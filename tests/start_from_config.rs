@@ -9,6 +9,7 @@ use geoscribefs::volume_manager::FsBackend;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
+use std::time::Duration;
 use tempfile::NamedTempFile;
 use test_log::test;
 use tokio::process::Command;
@@ -40,6 +41,33 @@ fn spawn_server(
         command.env(geoscribefs::cli::TOKEN_ENV_VAR, token);
     }
     Ok(ServerHandle::new(command.spawn()?, None))
+}
+
+#[test(tokio::test)]
+async fn test_start_fails_on_unknown_volume_entry_key() -> TestResult {
+    let temp_vol = temp_volume::create_temp_volume(FsBackend::Btrfs);
+    let addr = get_random_addr();
+    let mut config_file = NamedTempFile::new()?;
+    config_file.write_all(
+        format!(
+            "addr = \"{addr}\"\ntoken = \"t\"\n\n[[volumes]]\npath = \"{}\"\nbogus_key = \"x\"\n",
+            temp_vol.volume.path().display()
+        )
+        .as_bytes(),
+    )?;
+    std::fs::set_permissions(config_file.path(), std::fs::Permissions::from_mode(0o600))?;
+    let (success, stderr) =
+        run_server_to_completion(&["start", "--config", &config_file.path().to_string_lossy()])
+            .await?;
+    assert!(
+        !success,
+        "server should refuse the unknown key; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("bogus_key"),
+        "error should name the unknown key, got: {stderr}"
+    );
+    Ok(())
 }
 
 /// Also serves clients from the address the config file declares.
@@ -77,12 +105,22 @@ async fn test_server_starts_from_default_config_path() -> TestResult {
     Ok(())
 }
 
-/// Writes a config file for `addr` serving `volume_path` as a `[[volumes]]`
-/// entry, optionally carrying a token, and restricts its permissions to the
-/// given mode.
+fn btrfs_volume_path(parent: &str, name: &str) -> std::path::PathBuf {
+    std::path::Path::new("/var/lib/geoscribefs/btrfs")
+        .join(parent)
+        .join(name)
+}
+
+fn single_volume_path(vol: &temp_volume::TempVolumeGuard) -> [&str; 1] {
+    [vol.volume
+        .path()
+        .to_str()
+        .expect("temp volume path is valid UTF-8")]
+}
+
 fn write_config(
     addr: &str,
-    volume_path: &std::path::Path,
+    volume_paths: &[&str],
     token: Option<&str>,
     mode: u32,
 ) -> Result<NamedTempFile, Box<dyn std::error::Error + Send + Sync>> {
@@ -91,10 +129,9 @@ fn write_config(
     if let Some(token) = token {
         config.push_str(&format!("token = \"{token}\"\n"));
     }
-    config.push_str(&format!(
-        "\n[[volumes]]\npath = \"{}\"\n",
-        volume_path.display()
-    ));
+    for path in volume_paths {
+        config.push_str(&format!("\n[[volumes]]\npath = \"{path}\"\n"));
+    }
     config_file.write_all(config.as_bytes())?;
     std::fs::set_permissions(config_file.path(), std::fs::Permissions::from_mode(mode))?;
     Ok(config_file)
@@ -126,7 +163,7 @@ async fn test_env_token_takes_precedence_over_config_token() -> TestResult {
     // The config carries a different token; the env var must win.
     let config_file = write_config(
         &addr,
-        temp_vol.volume.path(),
+        &single_volume_path(&temp_vol),
         Some("config-file-token"),
         0o600,
     )?;
@@ -217,7 +254,7 @@ async fn test_start_fails_on_wrong_typed_config_value() -> TestResult {
 async fn test_start_fails_actionably_without_any_token() -> TestResult {
     let temp_vol = temp_volume::create_temp_volume(FsBackend::Btrfs);
     let addr = get_random_addr();
-    let config_file = write_config(&addr, temp_vol.volume.path(), None, 0o600)?;
+    let config_file = write_config(&addr, &single_volume_path(&temp_vol), None, 0o600)?;
 
     let (success, stderr) =
         run_server_to_completion(&["start", "--config", &config_file.path().to_string_lossy()])
@@ -265,7 +302,7 @@ async fn test_start_refuses_config_token_in_group_readable_file() -> TestResult 
     let addr = get_random_addr();
     let config_file = write_config(
         &addr,
-        temp_vol.volume.path(),
+        &single_volume_path(&temp_vol),
         Some("config-file-token"),
         0o644,
     )?;
@@ -282,6 +319,261 @@ async fn test_start_refuses_config_token_in_group_readable_file() -> TestResult 
     Ok(())
 }
 
+async fn served_volume_status(
+    volume_paths: &[&str],
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let addr = get_random_addr();
+    let token = format!("{:x}", rand::random::<u64>());
+    let config_file = write_config(&addr, volume_paths, Some(&token), 0o600)?;
+
+    let mut server = spawn_server(
+        &["start", "--config", &config_file.path().to_string_lossy()],
+        None,
+    )?;
+
+    wait_for_server(&addr).await;
+
+    let mut client = GeoScribeClient::connect(addr, token).await?;
+    let status = client.status().await?;
+
+    server.shutdown().await;
+    Ok(status)
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_glob_volume_with_replicas_replicates_to_the_replica() -> TestResult {
+    let parent = temp_volume::random_parent_segment();
+    let owner_vol = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent, "vol_a");
+    let replica_vol = temp_volume::create_temp_volume_named(FsBackend::Btrfs, "vol_a");
+    let owner_path = owner_vol.volume.path().to_path_buf();
+
+    let owner_addr = get_random_addr();
+    let replica_addr = get_random_addr();
+    let token = "glob-replica-token";
+
+    let parent_glob = format!("{}/vol_*", owner_path.parent().unwrap().display());
+    let mut owner_config = NamedTempFile::new()?;
+    owner_config.write_all(
+        format!(
+            "addr = \"{owner_addr}\"\n\
+             token = \"{token}\"\n\
+             replication_interval = 1\n\
+             \n\
+             [[volumes]]\n\
+             path = \"{parent_glob}\"\n\
+             replicas = [\"{replica_addr}\"]\n",
+        )
+        .as_bytes(),
+    )?;
+    std::fs::set_permissions(owner_config.path(), std::fs::Permissions::from_mode(0o600))?;
+    let replica_config = write_config(
+        &replica_addr,
+        &single_volume_path(&replica_vol),
+        Some(token),
+        0o600,
+    )?;
+
+    let mut replica = spawn_server(
+        &[
+            "start",
+            "--config",
+            &replica_config.path().to_string_lossy(),
+        ],
+        None,
+    )?;
+    let mut owner = spawn_server(
+        &["start", "--config", &owner_config.path().to_string_lossy()],
+        None,
+    )?;
+
+    wait_for_server(&owner_addr).await;
+    wait_for_server(&replica_addr).await;
+
+    std::fs::write(owner_path.join("hello.txt"), "Hello replica").unwrap();
+
+    let mut replica_client = GeoScribeClient::connect(replica_addr, token.to_string()).await?;
+    let mut snapshots = Vec::new();
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        snapshots = replica_client.list_snapshots("vol_a".to_string()).await?;
+        if !snapshots.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !snapshots.is_empty(),
+        "replica should have received at least one snapshot, got: {snapshots:?}"
+    );
+
+    owner.shutdown().await;
+    replica.shutdown().await;
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_glob_volume_path_expands_to_every_match() -> TestResult {
+    let segment = temp_volume::random_parent_segment();
+    let vol_a = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &segment, "vol_a");
+    let _vol_b = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &segment, "vol_b");
+
+    let status = served_volume_status(&[&format!(
+        "{}/vol_*",
+        vol_a.volume.path().parent().unwrap().display()
+    )])
+    .await?;
+    assert!(
+        status.contains("- vol_a:") && status.contains("- vol_b:"),
+        "both glob-matched volumes should be served, got: {status}"
+    );
+
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_glob_in_a_non_final_component_expands_across_matches() -> TestResult {
+    let base = temp_volume::random_parent_segment();
+    let _vol_a = temp_volume::create_temp_volume_named_under(
+        FsBackend::Btrfs,
+        &format!("{base}/one"),
+        "vol",
+    );
+    let _vol_b = temp_volume::create_temp_volume_named_under(
+        FsBackend::Btrfs,
+        &format!("{base}/two"),
+        "vol",
+    );
+
+    let status =
+        served_volume_status(&[&format!("/var/lib/geoscribefs/btrfs/{base}/*/vol")]).await?;
+    assert!(
+        status.contains("- one/vol:") && status.contains("- two/vol:"),
+        "both mid-glob-matched volumes should be served, got: {status}"
+    );
+
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_glob_spanning_parent_and_final_components_expands() -> TestResult {
+    let base = temp_volume::random_parent_segment();
+    let _vol_a = temp_volume::create_temp_volume_named_under(
+        FsBackend::Btrfs,
+        &format!("{base}/lib/x"),
+        "vol_a",
+    );
+    let _vol_b = temp_volume::create_temp_volume_named_under(
+        FsBackend::Btrfs,
+        &format!("{base}/lib/y"),
+        "vol_b",
+    );
+
+    let status =
+        served_volume_status(&[&format!("/var/lib/geoscribefs/btrfs/{base}/lib/*/vol_*")]).await?;
+    assert!(
+        status.contains("- vol_a:") && status.contains("- vol_b:"),
+        "both multi-component glob matches should be served, got: {status}"
+    );
+
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_glob_matching_nothing_starts_server() -> TestResult {
+    let parent = std::path::Path::new("/var/lib/geoscribefs/btrfs")
+        .join(temp_volume::random_parent_segment());
+    std::fs::create_dir_all(&parent).unwrap();
+
+    let status = served_volume_status(&[&format!("{}/vol_*", parent.display())]).await?;
+    assert!(
+        !status.contains("vol_"),
+        "an empty glob match should serve no volume, got: {status}"
+    );
+
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn test_start_fails_when_two_volume_entries_claim_the_same_directory() -> TestResult {
+    let temp_vol = temp_volume::create_temp_volume(FsBackend::Btrfs);
+    let addr = get_random_addr();
+    let volume_path = temp_vol.volume.path().to_string_lossy().to_string();
+    let config_file = write_config(&addr, &[&volume_path, &volume_path], Some("t"), 0o600)?;
+
+    let (success, stderr) =
+        run_server_to_completion(&["start", "--config", &config_file.path().to_string_lossy()])
+            .await?;
+
+    assert!(
+        !success,
+        "server should refuse the duplicated directory; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("duplicate volume path") && stderr.contains(&volume_path),
+        "error should name the duplicated directory, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn test_start_fails_when_literal_and_glob_claim_the_same_directory() -> TestResult {
+    let parent = temp_volume::random_parent_segment();
+    let vol = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent, "vol_a");
+    let volume_path = vol.volume.path().display().to_string();
+    let glob = format!("{}/vol_*", vol.volume.path().parent().unwrap().display());
+    let addr = get_random_addr();
+    let config_file = write_config(&addr, &[&volume_path, &glob], Some("t"), 0o600)?;
+    let (success, stderr) =
+        run_server_to_completion(&["start", "--config", &config_file.path().to_string_lossy()])
+            .await?;
+    assert!(
+        !success,
+        "server should refuse the duplicate claim; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("duplicate volume path") && stderr.contains(&volume_path),
+        "error should name the duplicated directory, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_volumes_sharing_a_last_component_are_named_by_their_parent() -> TestResult {
+    let parent_a = temp_volume::random_parent_segment();
+    let parent_b = temp_volume::random_parent_segment();
+    let _vol_a = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent_a, "vol");
+    let _vol_b = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent_b, "vol");
+    let vol_a_path = btrfs_volume_path(&parent_a, "vol").display().to_string();
+    let vol_b_path = btrfs_volume_path(&parent_b, "vol").display().to_string();
+
+    let status = served_volume_status(&[&vol_a_path, &vol_b_path]).await?;
+    assert!(
+        status.contains(&format!("- {parent_a}/vol:"))
+            && status.contains(&format!("- {parent_b}/vol:")),
+        "both volumes should be served under parent-qualified names, got: {status}"
+    );
+
+    Ok(())
+}
+
+#[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
+async fn test_colliding_parents_give_names_that_recurse_upward() -> TestResult {
+    let parent_a = format!("{}/x", temp_volume::random_parent_segment());
+    let parent_b = format!("{}/x", temp_volume::random_parent_segment());
+    let _vol_a = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent_a, "vol");
+    let _vol_b = temp_volume::create_temp_volume_named_under(FsBackend::Btrfs, &parent_b, "vol");
+    let vol_a_path = btrfs_volume_path(&parent_a, "vol").display().to_string();
+    let vol_b_path = btrfs_volume_path(&parent_b, "vol").display().to_string();
+
+    let status = served_volume_status(&[&vol_a_path, &vol_b_path]).await?;
+    assert!(
+        status.contains(&format!("- {parent_a}/vol:"))
+            && status.contains(&format!("- {parent_b}/vol:")),
+        "names should recurse through the colliding parent, got: {status}"
+    );
+
+    Ok(())
+}
+
 /// The config file must be readable only by its owner.
 #[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
 async fn test_server_starts_with_token_from_config_file() -> TestResult {
@@ -290,7 +582,7 @@ async fn test_server_starts_with_token_from_config_file() -> TestResult {
     let token = "config-file-token";
 
     // Declared before the process guard so the config file outlives the server.
-    let config_file = write_config(&addr, temp_vol.volume.path(), Some(token), 0o600)?;
+    let config_file = write_config(&addr, &single_volume_path(&temp_vol), Some(token), 0o600)?;
 
     let mut server = spawn_server(
         &["start", "--config", &config_file.path().to_string_lossy()],

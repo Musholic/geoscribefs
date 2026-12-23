@@ -20,20 +20,13 @@ fn render_config_toml(config: &ServerConfig) -> String {
         join_quoted(config.peers.iter().map(|peer| peer.as_str())),
         config.replication_interval.as_secs(),
     );
-    for volume_path in &config.volume_paths {
-        let volume_name = geoscribefs::config::volume_name_from_path(volume_path)
-            .expect("volume path should name a volume");
-        let replica_addrs: Vec<&str> = config
-            .replicas
-            .iter()
-            .filter(|replica| replica.volume_name == volume_name)
-            .map(|replica| replica.addr.as_str())
-            .collect();
+    for volume in &config.volumes {
         toml.push_str(&format!(
             "\n[[volumes]]\n\
-             path = \"{volume_path}\"\n\
+             path = \"{}\"\n\
              replicas = [{}]\n",
-            join_quoted(replica_addrs.into_iter())
+            volume.path,
+            join_quoted(volume.replicas.iter().map(|addr| addr.as_str()))
         ));
     }
     toml

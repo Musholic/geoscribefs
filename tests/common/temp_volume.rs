@@ -52,12 +52,27 @@ pub fn create_temp_volume(backend: FsBackend) -> TempVolumeGuard {
     create_temp_volume_named(backend, &volume_name)
 }
 
+pub fn random_parent_segment() -> String {
+    format!("{:x}", rand::random::<u64>())
+}
+
+pub fn create_temp_volume_named_under(
+    backend: FsBackend,
+    parent: &str,
+    volume_name: &str,
+) -> TempVolumeGuard {
+    match backend {
+        FsBackend::Btrfs => TempVolumeGuard {
+            volume: Box::new(BtrfsTempVolume::create(parent, volume_name)),
+        },
+        FsBackend::Zfs => TempVolumeGuard {
+            volume: Box::new(ZfsTempVolume::create(parent, volume_name)),
+        },
+    }
+}
+
 pub fn create_temp_volume_named(backend: FsBackend, volume_name: &str) -> TempVolumeGuard {
-    let volume: Box<dyn TempVolume> = match backend {
-        FsBackend::Btrfs => Box::new(BtrfsTempVolume::create(volume_name)),
-        FsBackend::Zfs => Box::new(ZfsTempVolume::create(volume_name)),
-    };
-    TempVolumeGuard { volume }
+    create_temp_volume_named_under(backend, &random_parent_segment(), volume_name)
 }
 
 pub struct BtrfsTempVolume {
@@ -65,11 +80,10 @@ pub struct BtrfsTempVolume {
 }
 
 impl BtrfsTempVolume {
-    fn create(volume_name: &str) -> Self {
-        let random_dir = format!("{:x}", rand::random::<u64>());
-        let base_volume_path = Path::new("/var/lib/geoscribefs/btrfs").join(random_dir);
-        std::fs::create_dir_all(&base_volume_path).expect("Failed to create base volume directory");
-        let volume_path = base_volume_path.join(volume_name);
+    fn create(parent: &str, volume_name: &str) -> Self {
+        let parent = Path::new("/var/lib/geoscribefs/btrfs").join(parent);
+        std::fs::create_dir_all(&parent).expect("Failed to create base volume directory");
+        let volume_path = parent.join(volume_name);
         let status = Command::new("btrfs")
             .args(["subvolume", "create", volume_path.to_str().unwrap()])
             .status()
@@ -104,21 +118,17 @@ pub struct ZfsTempVolume {
 }
 
 impl ZfsTempVolume {
-    fn create(volume_name: &str) -> Self {
-        let zpool_name = "zpool_geoscribefs".to_string();
-        let random_parent_dataset = format!("{:x}", rand::random::<u64>());
-        let parent_dataset = format!("{}/{}", zpool_name, random_parent_dataset);
+    fn create(parent: &str, volume_name: &str) -> Self {
+        let parent_dataset = format!("zpool_geoscribefs/{}", parent);
         let dataset = format!("{}/{}", parent_dataset, volume_name);
         Command::new("zfs")
             .args(["create", "-p", &dataset])
             .status()
             .expect("Failed to create ZFS volume");
 
-        let volume_path = format!("/{}", dataset);
-
         Self {
-            volume_path: PathBuf::from(volume_path),
-            parent_dataset,
+            volume_path: PathBuf::from(format!("/{}", dataset)),
+            parent_dataset: parent_dataset.to_string(),
         }
     }
 }

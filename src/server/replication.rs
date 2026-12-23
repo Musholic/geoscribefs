@@ -5,15 +5,16 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     client::GeoScribeClient,
-    server::{GeoScribeFsManager, ReplicaConfig, error::FsError},
+    server::{GeoScribeFsManager, VolumeConfig, error::FsError},
 };
 
 /// Pushes an incremental snapshot of each replicated volume to its configured
-/// warm replica on every tick of `interval`.
+/// warm replicas on every tick of `interval`.
 pub struct ReplicationScheduler {
     manager: Arc<GeoScribeFsManager>,
-    /// Volumes to replicate, each with the replica it is pushed to.
-    replicas: Vec<ReplicaConfig>,
+    /// Every configured volume, including those with no replicas; each
+    /// carries the replica addresses it is pushed to.
+    volumes: Vec<VolumeConfig>,
     /// How often snapshots are pushed to each replica.
     interval: Duration,
 }
@@ -21,12 +22,12 @@ pub struct ReplicationScheduler {
 impl ReplicationScheduler {
     pub fn new(
         manager: Arc<GeoScribeFsManager>,
-        replicas: Vec<ReplicaConfig>,
+        volumes: Vec<VolumeConfig>,
         interval: Duration,
     ) -> Self {
         Self {
             manager,
-            replicas,
+            volumes,
             interval,
         }
     }
@@ -44,30 +45,30 @@ impl ReplicationScheduler {
         let mut ticker = interval(self.interval);
         loop {
             ticker.tick().await;
-            for replica in &self.replicas {
-                if let Err(err) = self.push_snapshot_to_replica(replica).await {
-                    tracing::warn!(
-                        ?replica,
-                        %err,
-                        "Failed to push snapshot to replica"
-                    );
+            for volume in &self.volumes {
+                for addr in &volume.replicas {
+                    if let Err(err) = self.push_snapshot(volume, addr).await {
+                        tracing::warn!(
+                            volume = %volume.path,
+                            %addr,
+                            %err,
+                            "Failed to push snapshot to replica"
+                        );
+                    }
                 }
             }
         }
     }
 
-    async fn push_snapshot_to_replica(&self, replica: &ReplicaConfig) -> Result<(), FsError> {
-        tracing::debug!(?replica, "Pushing snapshot to replica");
+    async fn push_snapshot(&self, volume: &VolumeConfig, addr: &str) -> Result<(), FsError> {
+        tracing::debug!(volume = %volume.path, %addr, "Pushing snapshot to replica");
 
         let mut client =
-            GeoScribeClient::connect(replica.addr.clone(), self.manager.token.clone()).await?;
-        let stdout = self
-            .manager
-            .handle_send_snapshot(&replica.volume_name)
-            .await?;
+            GeoScribeClient::connect(addr.to_string(), self.manager.token.clone()).await?;
+        let stdout = self.manager.handle_send_snapshot(&volume.name).await?;
 
         client
-            .receive_snapshot(&replica.volume_name, ReaderStream::new(stdout))
+            .receive_snapshot(&volume.name, ReaderStream::new(stdout))
             .await?;
 
         Ok(())

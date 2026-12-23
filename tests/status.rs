@@ -1,6 +1,6 @@
 mod common;
 
-use crate::common::{TestResult, get_random_addr, start_server, temp_volume};
+use crate::common::{TestResult, get_random_addr, start_server, temp_volume, volume_config};
 use geoscribefs::{client::GeoScribeClient, server::ServerConfig, volume_manager::FsBackend};
 use pretty_assertions::assert_eq;
 use test_log::test;
@@ -18,14 +18,14 @@ async fn test_status() -> TestResult {
     let _server = start_server(ServerConfig {
         addr: addr.to_string(),
         peers: vec![addr2.to_string(), addr3.to_string()],
-        volume_paths: vec![volume_path_a.clone()],
+        volumes: vec![volume_config(volume_path_a.clone())],
         ..Default::default()
     })
     .await;
     let _server = start_server(ServerConfig {
         addr: addr2.to_string(),
         peers: vec![addr.to_string(), addr3.to_string()],
-        volume_paths: vec![volume_path_b.clone()],
+        volumes: vec![volume_config(volume_path_b.clone())],
         ..Default::default()
     })
     .await;

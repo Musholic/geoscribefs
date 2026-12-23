@@ -36,8 +36,6 @@ pub enum FsError {
     IoOther(String),
     #[error("Unexpected error: {0}")]
     Unexpected(&'static str),
-    #[error("Invalid volume path: {0}")]
-    InvalidVolumePath(String),
     #[error("Timeout error: {0}")]
     TimeOut(#[from] Elapsed),
     #[error("Weak reference lost for: {0}")]

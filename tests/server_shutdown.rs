@@ -3,6 +3,7 @@ mod common;
 use crate::common::process::start_server_process;
 use crate::common::{
     TestResult, get_random_addr, is_fuse_mounted, is_fuse_mounted_by_volume_name, temp_volume,
+    volume_config,
 };
 use geoscribefs::server::ServerConfig;
 use geoscribefs::volume_manager::FsBackend;
@@ -21,7 +22,7 @@ async fn test_umount_on_shutdown(
     let addr = get_random_addr();
     let mut process = start_server_process(ServerConfig {
         addr,
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
@@ -53,7 +54,7 @@ async fn test_umount_on_shutdown_after_park(
     let addr = get_random_addr();
     let mut process = start_server_process(ServerConfig {
         addr,
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
