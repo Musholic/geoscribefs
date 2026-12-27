@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use test_log::test;
 
 use crate::common::{
-    get_random_addr, is_fuse_mounted, start_server, temp_volume, wait_for_fuse_mount,
+    get_random_addr, is_fuse_mounted, start_server, temp_volume, volume_config, wait_for_fuse_mount,
 };
 
 #[test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
@@ -24,7 +24,7 @@ async fn test_read(#[values(FsBackend::Btrfs, FsBackend::Zfs)] backend: FsBacken
     let addr = get_random_addr();
     let _server = start_server(ServerConfig {
         addr,
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
@@ -46,7 +46,7 @@ async fn test_fuse_write(#[values(FsBackend::Btrfs, FsBackend::Zfs)] backend: Fs
     let addr = get_random_addr();
     let _server = start_server(ServerConfig {
         addr,
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
@@ -110,14 +110,14 @@ async fn test_fuse_write_server1_then_read_server2(
     let _server = start_server(ServerConfig {
         addr: addr.to_string(),
         peers: vec![addr2.to_string()],
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
     let _server = start_server(ServerConfig {
         addr: addr2.to_string(),
         peers: vec![addr.to_string()],
-        volume_paths: vec![volume_path2.clone()],
+        volumes: vec![volume_config(volume_path2.clone())],
         ..Default::default()
     })
     .await;
@@ -156,14 +156,14 @@ async fn test_fuse_write_server1_then_append_server2(
     let _server = start_server(ServerConfig {
         addr: addr.to_string(),
         peers: vec![addr2.to_string()],
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;
     let _server = start_server(ServerConfig {
         addr: addr2.to_string(),
         peers: vec![addr.to_string()],
-        volume_paths: vec![volume_path2.clone()],
+        volumes: vec![volume_config(volume_path2.clone())],
         ..Default::default()
     })
     .await;

@@ -3,10 +3,11 @@ mod common;
 use crate::common::{
     TestResult, get_random_addr, start_server,
     temp_volume::{self},
+    volume_config,
 };
 use geoscribefs::{
     client::GeoScribeClient,
-    server::{ReplicaConfig, ServerConfig},
+    server::{ServerConfig, VolumeConfig},
     volume_manager::FsBackend,
 };
 use std::time::Duration;
@@ -27,17 +28,19 @@ async fn test_warm_replica_receives_periodic_snapshot() -> TestResult {
 
     let _replica = start_server(ServerConfig {
         addr: replica_addr.clone(),
-        volume_paths: vec![replica_vol.volume.path().to_string_lossy().into_owned()],
+        volumes: vec![volume_config(
+            replica_vol.volume.path().to_string_lossy().into_owned(),
+        )],
         ..Default::default()
     })
     .await;
 
     let _owner = start_server(ServerConfig {
         addr: owner_addr.clone(),
-        volume_paths: vec![owner_vol.volume.path().to_string_lossy().into_owned()],
-        replicas: vec![ReplicaConfig {
-            volume_name: volume_name.clone(),
-            addr: replica_addr.clone(),
+        volumes: vec![VolumeConfig {
+            name: volume_name.clone(),
+            path: owner_vol.volume.path().to_string_lossy().into_owned(),
+            replicas: vec![replica_addr.clone()],
         }],
         replication_interval: Duration::from_secs(1),
         ..Default::default()

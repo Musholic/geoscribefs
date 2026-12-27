@@ -3,6 +3,7 @@ mod common;
 use crate::common::{
     TestResult, get_random_addr, start_server,
     temp_volume::{self},
+    volume_config,
 };
 use geoscribefs::{client::GeoScribeClient, server::ServerConfig, volume_manager::FsBackend};
 use rstest::rstest;
@@ -21,7 +22,7 @@ async fn test_restore(
 
     let _server = start_server(ServerConfig {
         addr: addr.clone(),
-        volume_paths: vec![volume_path.clone()],
+        volumes: vec![volume_config(volume_path.clone())],
         ..Default::default()
     })
     .await;

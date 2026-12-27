@@ -7,7 +7,8 @@ pub mod temp_volume;
 use std::fs;
 use std::time::Duration;
 
-use geoscribefs::server::{ServerConfig, run_server};
+use geoscribefs::server::{ServerConfig, VolumeConfig, run_server};
+use std::path::Path;
 use tokio::sync::oneshot;
 use tokio::{
     runtime::Handle,
@@ -15,6 +16,17 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tonic::transport::Endpoint;
+
+pub fn volume_config(path: String) -> VolumeConfig {
+    VolumeConfig {
+        name: Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap(),
+        path,
+        replicas: vec![],
+    }
+}
 
 pub fn is_fuse_mounted(path: &std::path::Path) -> bool {
     if let Ok(mounts) = fs::read_to_string("/proc/mounts") {

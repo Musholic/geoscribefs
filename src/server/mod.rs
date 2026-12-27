@@ -89,13 +89,16 @@ impl Interceptor for AuthInterceptor {
     }
 }
 
-/// Target to which a volume's snapshots are periodically pushed.
+/// A volume to serve, with the name clients address it by and the warm
+/// replica addresses its snapshots are periodically pushed to.
 #[derive(Debug, Clone)]
-pub struct ReplicaConfig {
-    /// Name of the volume to replicate.
-    pub volume_name: String,
-    /// Address of the replica geoscribefs server.
-    pub addr: String,
+pub struct VolumeConfig {
+    /// Data location of the volume.
+    pub path: String,
+    /// Name clients and replicas address this volume by.
+    pub name: String,
+    /// Addresses of the replica geoscribefs servers this volume replicates to.
+    pub replicas: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -103,9 +106,8 @@ pub struct ServerConfig {
     pub addr: String,
     pub token: String,
     pub peers: Vec<String>,
-    pub volume_paths: Vec<String>,
-    /// Volumes configured for periodic snapshot replication to warm replicas.
-    pub replicas: Vec<ReplicaConfig>,
+    /// Volumes to serve, each with its own warm replica push targets.
+    pub volumes: Vec<VolumeConfig>,
     /// How often snapshots are pushed to each configured replica.
     pub replication_interval: Duration,
 }
@@ -116,8 +118,7 @@ impl Default for ServerConfig {
             addr: "127.0.0.1:50051".to_string(),
             token: "default-token".to_string(),
             peers: vec![],
-            volume_paths: vec![],
-            replicas: vec![],
+            volumes: vec![],
             replication_interval: Duration::from_secs(300),
         }
     }
@@ -133,28 +134,26 @@ pub async fn run_server(
         config.peers.clone(),
         config.token.clone(),
     ));
-    for volume_path in &config.volume_paths {
-        let volume_path = PathBuf::from(volume_path);
-
-        let volume_name = volume_path
-            .file_name()
-            .ok_or_else(|| FsError::InvalidVolumePath(volume_path.to_string_lossy().to_string()))?
-            .to_string_lossy()
-            .to_string();
+    for volume in &config.volumes {
+        let volume_path = PathBuf::from(&volume.path);
 
         let cfg = fuse::Config {
             volume: volume_path,
-            volume_name,
+            volume_name: volume.name.clone(),
             manager: manager.clone(),
         };
         let volume_manager = volume_manager::mount_and_get(cfg).await?;
         manager.register_volume(volume_manager)?;
     }
 
-    if !config.replicas.is_empty() {
+    if config
+        .volumes
+        .iter()
+        .any(|volume| !volume.replicas.is_empty())
+    {
         replication::ReplicationScheduler::new(
             manager.clone(),
-            config.replicas,
+            config.volumes,
             config.replication_interval,
         )
         .spawn();
